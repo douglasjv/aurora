@@ -182,15 +182,19 @@ void GXSetChanAmbColor(GXChannelID id, GXColor color) {
   CHECK(id >= GX_COLOR0 && id <= GX_ALPHA1, "bad channel {}", static_cast<int>(id));
 
   // XF ambient color registers: 0x100A (chan 0), 0x100B (chan 1)
-  u32 packed = (static_cast<u32>(color.r) << 24) | (static_cast<u32>(color.g) << 16) |
-               (static_cast<u32>(color.b) << 8) | static_cast<u32>(color.a);
-  if (id == GX_COLOR0 || id == GX_ALPHA0) {
-    __gx->ambColor[0] = packed;
-    GX_WRITE_XF_REG(0xA, packed);
+  // As the SDK: GX_COLORn sets the register's RGB and keeps its alpha, GX_ALPHAn the other way
+  // round (a game may set the two apart, PSO's boot sets COLOR0 grey and ALPHA0 white).
+  const u32 chan = id == GX_COLOR1 || id == GX_ALPHA1 ? 1 : 0;
+  const u32 rgb = (static_cast<u32>(color.r) << 24) | (static_cast<u32>(color.g) << 16) |
+                  (static_cast<u32>(color.b) << 8);
+  u32 packed = __gx->ambColor[chan];
+  if (id == GX_COLOR0 || id == GX_COLOR1) {
+    packed = (packed & 0xFF) | rgb;
   } else {
-    __gx->ambColor[1] = packed;
-    GX_WRITE_XF_REG(0xB, packed);
+    packed = (packed & 0xFFFFFF00) | color.a;
   }
+  __gx->ambColor[chan] = packed;
+  GX_WRITE_XF_REG(0xA + chan, packed);
   __gx->bpSent = 0;
 }
 
@@ -207,15 +211,18 @@ void GXSetChanMatColor(GXChannelID id, GXColor color) {
   CHECK(id >= GX_COLOR0 && id <= GX_ALPHA1, "bad channel {}", static_cast<int>(id));
 
   // XF material color registers: 0x100C (chan 0), 0x100D (chan 1)
-  u32 packed = (static_cast<u32>(color.r) << 24) | (static_cast<u32>(color.g) << 16) |
-               (static_cast<u32>(color.b) << 8) | static_cast<u32>(color.a);
-  if (id == GX_COLOR0 || id == GX_ALPHA0) {
-    __gx->matColor[0] = packed;
-    GX_WRITE_XF_REG(0xC, packed);
+  // As the SDK, and as GXSetChanAmbColor: GX_COLORn sets the RGB, GX_ALPHAn the alpha.
+  const u32 chan = id == GX_COLOR1 || id == GX_ALPHA1 ? 1 : 0;
+  const u32 rgb = (static_cast<u32>(color.r) << 24) | (static_cast<u32>(color.g) << 16) |
+                  (static_cast<u32>(color.b) << 8);
+  u32 packed = __gx->matColor[chan];
+  if (id == GX_COLOR0 || id == GX_COLOR1) {
+    packed = (packed & 0xFF) | rgb;
   } else {
-    __gx->matColor[1] = packed;
-    GX_WRITE_XF_REG(0xD, packed);
+    packed = (packed & 0xFFFFFF00) | color.a;
   }
+  __gx->matColor[chan] = packed;
+  GX_WRITE_XF_REG(0xC + chan, packed);
   __gx->bpSent = 0;
 }
 
