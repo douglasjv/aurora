@@ -122,6 +122,36 @@ void aurora_dvd_overlay_files(const AuroraOverlayFile* files, size_t nFiles, s32
  */
 s32 aurora_dvd_base_entry_count();
 
+/**
+ * DRIVE TIMING
+ *
+ * By default a command ends as soon as its data is read: in the call when the worker thread is
+ * not running, on the worker otherwise. A host that keeps its own clock (to run the game
+ * deterministically, or to take the console drive's time) can decide instead when each command
+ * ends. With timing set, every read and seek is performed in the call (the data is in place at
+ * once) and the command block stays busy until the host calls aurora_dvd_finish for it, which
+ * ends it as before: the block's state, its transferred size, and its callback, called from
+ * aurora_dvd_finish. The synchronous calls (DVDReadPrio and the like) wait through `wait`, which
+ * must let the host's clock run until the block is no longer busy. DVDCancel on a block still
+ * waiting for its end cancels it at once; a later aurora_dvd_finish for it does nothing.
+ */
+struct DVDCommandBlock;
+
+typedef struct AuroraDvdTiming {
+  /** A command was performed: call aurora_dvd_finish(block) when it should end. `length` is
+      the bytes read, 0 for a seek. */
+  void (*defer)(struct DVDCommandBlock* block, u32 command, u32 length, void* user);
+  /** A synchronous call waits for `block`: return after the clock has moved on. */
+  void (*wait)(const struct DVDCommandBlock* block, void* user);
+  void* user;
+} AuroraDvdTiming;
+
+/** Set (or with NULL, clear) the drive timing. Call before any command is issued. */
+void aurora_dvd_set_timing(const AuroraDvdTiming* timing);
+
+/** Ends a command the timing deferred. */
+void aurora_dvd_finish(struct DVDCommandBlock* block);
+
 #ifdef __cplusplus
 }
 #endif

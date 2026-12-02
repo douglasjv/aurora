@@ -18,6 +18,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -48,6 +49,30 @@ namespace aurora::dvd::impl {
 }
 
 namespace {
+
+// The host's drive timing (aurora_dvd_set_timing): commands it has not yet ended, with the
+// result each will end with.
+AuroraDvdTiming s_timing{};
+bool s_timed = false;
+struct DeferredEnd {
+  s32 result;
+  u32 transferred;
+};
+std::mutex s_deferredLock;
+std::unordered_map<DVDCommandBlock*, DeferredEnd> s_deferred;
+
+bool take_deferred(DVDCommandBlock* block, DeferredEnd* out) {
+  std::lock_guard lk{s_deferredLock};
+  auto it = s_deferred.find(block);
+  if (it == s_deferred.end()) {
+    return false;
+  }
+  if (out != nullptr) {
+    *out = it->second;
+  }
+  s_deferred.erase(it);
+  return true;
+}
 
 class CommandDataBase {
 public:
@@ -384,7 +409,7 @@ public:
     bool executeNow = false;
     {
       std::lock_guard lk(m_mutex);
-      if (!m_running || m_shutdown) {
+      if (!m_running || m_shutdown || s_timed) {
         executeNow = true;
       } else {
         atomic_store_release(block->state, DVD_STATE_WAITING);
@@ -400,6 +425,11 @@ public:
 
   void retire_command(DVDCommandBlock* block) {
     if (block == nullptr) {
+      return;
+    }
+    if (take_deferred(block, nullptr)) {
+      complete_canceled_command(block);
+      m_doneCv.notify_all();
       return;
     }
 
@@ -431,8 +461,17 @@ public:
     std::vector<DVDCommandBlock*> canceledBlocks;
     bool waitForActive = false;
     {
+      std::lock_guard dk{s_deferredLock};
+      for (const auto& [block, end] : s_deferred) {
+        canceledBlocks.push_back(block);
+      }
+      s_deferred.clear();
+    }
+    {
       std::lock_guard lk{m_mutex};
-      canceledBlocks = discard_pending_commands_locked();
+      for (auto* block : discard_pending_commands_locked()) {
+        canceledBlocks.push_back(block);
+      }
       if (m_activeBlock != nullptr && std::this_thread::get_id() != m_thread.get_id()) {
         m_cancelActiveBlock = m_activeBlock;
         waitForActive = true;
@@ -450,6 +489,10 @@ public:
 
   void drain_command(DVDCommandBlock* block) {
     if (block == nullptr) {
+      return;
+    }
+    if (s_timed) {
+      wait(block);
       return;
     }
 
@@ -475,6 +518,15 @@ public:
   void wait(const DVDCommandBlock* block) {
     if (block == nullptr) {
       return;
+    }
+    if (s_timed) {
+      for (;;) {
+        const s32 state = atomic_load_acquire(block->state);
+        if (state != DVD_STATE_BUSY && state != DVD_STATE_WAITING) {
+          return;
+        }
+        s_timing.wait(block, s_timing.user);
+      }
     }
     std::unique_lock lk{m_mutex};
     m_doneCv.wait(lk, [&] {
@@ -530,6 +582,13 @@ private:
     if (consume_active_cancel(block)) {
       result = DVD_RESULT_CANCELED;
       transferred = 0;
+    } else if (s_timed) {
+      {
+        std::lock_guard lk{s_deferredLock};
+        s_deferred[block] = {result, transferred};
+      }
+      s_timing.defer(block, block->command, block->command == DVD_COMMAND_SEEK ? 0 : transferred, s_timing.user);
+      return;
     }
     finishCommand(block, result, transferred);
     if (block->callback != nullptr) {
@@ -1473,3 +1532,24 @@ u32 DVDLowGetCoverStatus(void) { return s_initialized ? 0 : 1; }
 void DVDDumpWaitingQueue(void) {}
 
 } // extern "C"
+
+void aurora_dvd_set_timing(const AuroraDvdTiming* timing) {
+  if (timing != nullptr && timing->defer != nullptr && timing->wait != nullptr) {
+    s_timing = *timing;
+    s_timed = true;
+  } else {
+    s_timing = {};
+    s_timed = false;
+  }
+}
+
+void aurora_dvd_finish(DVDCommandBlock* block) {
+  DeferredEnd end{};
+  if (!take_deferred(block, &end)) {
+    return;  // canceled while it waited
+  }
+  finishCommand(block, end.result, end.transferred);
+  if (block->callback != nullptr) {
+    block->callback(end.result, block);
+  }
+}
