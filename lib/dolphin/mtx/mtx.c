@@ -1,6 +1,5 @@
-#include <stdint.h>
-#include <string.h>
 #include <dolphin/mtx.h>
+#include "mtx_ps.h"
 
 #include <assert.h>
 #include <math.h>
@@ -41,6 +40,7 @@ void C_MTXCopy(const Mtx src, Mtx dst) {
 }
 
 void C_MTXConcat(const Mtx a, const Mtx b, Mtx ab) {
+#pragma clang fp contract(off)
   Mtx mTmp;
   MtxPtr m;
 
@@ -60,9 +60,9 @@ void C_MTXConcat(const Mtx a, const Mtx b, Mtx ab) {
   for (int i = 0; i < 3; i++) {
     for (int j = 0; j < 4; j++) {
       float t = a[i][0] * b[0][j];
-      t = (float)fma((double)b[1][j], (double)a[i][1], (double)t);
-      t = (float)fma((double)b[2][j], (double)a[i][2], (double)t);
-      if (j >= 2) t = (float)fma(j == 3 ? 1.0 : 0.0, (double)a[i][3], (double)t);
+      t = PS_MADD(b[1][j], a[i][1], t);
+      t = PS_MADD(b[2][j], a[i][2], t);
+      if (j >= 2) t = PS_MADD(j == 3 ? 1.0f : 0.0f, a[i][3], t);
       m[i][j] = t;
     }
   }
@@ -118,9 +118,9 @@ void C_MTXTranspose(const Mtx src, Mtx xPose) {
 }
 
 u32 C_MTXInverse(const Mtx src, Mtx inv) {
+#pragma clang fp contract(off)
   Mtx mTmp;
   MtxPtr m;
-  f32 det;
 
   assert(src && "MTXInverse():  NULL MtxPtr 'src' ");
   assert(inv && "MTXInverse():  NULL MtxPtr 'inv' ");
@@ -132,10 +132,7 @@ u32 C_MTXInverse(const Mtx src, Mtx inv) {
   }
   /* The console's PSMTXInverse shape (cofactors as one rounded product and
      one fused multiply-subtract, the determinant fused along the first column, then the
-     reciprocal estimate and one Newton step: the recompiled build takes the estimate as the
-     exact single reciprocal). */
-#define PS_MSUB(a, b, c) ((float)fma((double)(a), (double)(b), -(double)(c)))
-#define PS_MADD(a, b, c) ((float)fma((double)(a), (double)(b), (double)(c)))
+     console's reciprocal estimate (fres) and one Newton step). */
   {
     float c00 = PS_MSUB(src[1][1], src[2][2], src[2][1] * src[1][2]);
     float c01 = PS_MSUB(src[2][1], src[0][2], src[0][1] * src[2][2]);
@@ -151,8 +148,8 @@ u32 C_MTXInverse(const Mtx src, Mtx inv) {
     if (d == 0.0f) {
       return 0;
     }
-    r = (float)(1.0 / (double)d);
-    inv2 = (float)-fma((double)d, (double)(r * r), -(double)(r + r));
+    r = (float)ps_fres((double)d);
+    inv2 = PS_NMSUB(d, r * r, r + r);
     c00 *= inv2; c01 *= inv2; c02 *= inv2;
     c10 *= inv2; c11 *= inv2; c12 *= inv2;
     c20 *= inv2; c21 *= inv2; c22 *= inv2;
@@ -163,8 +160,6 @@ u32 C_MTXInverse(const Mtx src, Mtx inv) {
     m[1][3] = -PS_MADD(c12, src[2][3], PS_MADD(c11, src[1][3], c10 * src[0][3]));
     m[2][3] = -PS_MADD(c22, src[2][3], PS_MADD(c21, src[1][3], c20 * src[0][3]));
   }
-#undef PS_MSUB
-#undef PS_MADD
 
   if (m == mTmp) {
     C_MTXCopy(mTmp, inv);
@@ -290,48 +285,45 @@ void C_MTXOrtho(Mtx44 m, f32 t, f32 b, f32 l, f32 r, f32 n, f32 f) {
 }
 
 void C_MTXQuat(Mtx m, const Quaternion* q) {
-  f32 s;
-  f32 xs;
-  f32 ys;
-  f32 zs;
-  f32 wx;
-  f32 wy;
-  f32 wz;
-  f32 xx;
-  f32 xy;
-  f32 xz;
-  f32 yy;
-  f32 yz;
-  f32 zz;
+#pragma clang fp contract(off)
+  f32 xx, yy, zz, zx, zy, xy, norm, r, s, yw, xw, zw, xyp, xym, xzp, yzp, xzm, yzm;
 
   assert(m && "MTXQuat():  NULL MtxPtr 'm' ");
   assert(q && "MTXQuat():  NULL QuaternionPtr 'q' ");
   assert(q->x || q->y || q->z || q->w && "MTXQuat():  zero-value quaternion ");
-  s = 2 / ((q->w * q->w) + ((q->z * q->z) + ((q->x * q->x) + (q->y * q->y))));
-  xs = q->x * s;
-  ys = q->y * s;
-  zs = q->z * s;
-  wx = q->w * xs;
-  wy = q->w * ys;
-  wz = q->w * zs;
-  xx = q->x * xs;
-  xy = q->x * ys;
-  xz = q->x * zs;
-  yy = q->y * ys;
-  yz = q->y * zs;
-  zz = q->z * zs;
-  m[0][0] = (1 - (yy + zz));
-  m[0][1] = (xy - wz);
-  m[0][2] = (xz + wy);
-  m[0][3] = 0;
-  m[1][0] = (xy + wz);
-  m[1][1] = (1 - (xx + zz));
-  m[1][2] = (yz - wx);
-  m[1][3] = 0;
-  m[2][0] = (xz - wy);
-  m[2][1] = (yz + wx);
-  m[2][2] = (1 - (xx + yy));
-  m[2][3] = 0;
+
+  /* The console's PSMTXQuat: s = 2/|q|^2 from the reciprocal estimate (fres) and one Newton
+     step, then each element one fused step and one rounded product by s. */
+  xx = q->x * q->x;
+  yy = q->y * q->y;
+  zz = q->z * q->z;
+  zx = PS_MADD(q->z, q->z, xx);
+  norm = zx + PS_MADD(q->w, q->w, yy);
+  r = (f32)ps_fres((double)norm);
+  s = (r * PS_NMSUB(norm, r, 2.0f)) * 2.0f;
+  zy = zz + yy;
+  xy = xx + yy;
+  yw = q->y * q->w;
+  xw = q->x * q->w;
+  zw = q->z * q->w;
+  xyp = PS_MADD(q->x, q->y, zw);
+  xym = PS_MSUB(q->x, q->y, zw);
+  xzp = PS_MADD(q->x, q->z, yw);
+  yzp = PS_MADD(q->y, q->z, xw);
+  xzm = PS_NMSUB(yw, 2.0f, xzp);
+  yzm = PS_NMSUB(xw, 2.0f, yzp);
+  m[0][0] = PS_NMSUB(zy, s, 1.0f);
+  m[0][1] = xym * s;
+  m[0][2] = xzp * s;
+  m[0][3] = 0.0f;
+  m[1][0] = xyp * s;
+  m[1][1] = PS_NMSUB(zx, s, 1.0f);
+  m[1][2] = yzm * s;
+  m[1][3] = 0.0f;
+  m[2][0] = xzm * s;
+  m[2][1] = yzp * s;
+  m[2][2] = PS_NMSUB(xy, s, 1.0f);
+  m[2][3] = 0.0f;
 }
 
 void C_MTXReflect(Mtx m, const Vec* p, const Vec* n) {
@@ -417,8 +409,9 @@ void C_MTXRotRad(Mtx m, char axis, f32 rad) {
   f32 cosA;
 
   assert(m && "MTXRotRad():  NULL MtxPtr 'm' ");
-  sinA = sinf(rad);
-  cosA = cosf(rad);
+  /* The console's sinf and cosf (MSL) are sin and cos in double precision, rounded. */
+  sinA = (f32)sin((double)rad);
+  cosA = (f32)cos((double)rad);
   C_MTXRotTrig(m, axis, sinA, cosA);
 }
 
@@ -477,42 +470,36 @@ void C_MTXRotTrig(Mtx m, char axis, f32 sinA, f32 cosA) {
 }
 
 void C_MTXRotAxisRad(Mtx m, const Vec* axis, f32 rad) {
+#pragma clang fp contract(off)
   Vec vN;
-  f32 s;
-  f32 c;
-  f32 t;
-  f32 x;
-  f32 y;
-  f32 z;
-  f32 xSq;
-  f32 ySq;
-  f32 zSq;
+  f32 s, c, t, tx, ty, tz, txy;
 
   assert(m && "MTXRotAxisRad():  NULL MtxPtr 'm' ");
   assert(axis && "MTXRotAxisRad():  NULL VecPtr 'axis' ");
 
-  s = sinf(rad);
-  c = cosf(rad);
-  t = 1 - c;
-  C_VECNormalize(axis, &vN);
-  x = vN.x;
-  y = vN.y;
-  z = vN.z;
-  xSq = (x * x);
-  ySq = (y * y);
-  zSq = (z * z);
-  m[0][0] = (c + (t * xSq));
-  m[0][1] = (y * (t * x)) - (s * z);
-  m[0][2] = (z * (t * x)) + (s * y);
-  m[0][3] = 0;
-  m[1][0] = ((y * (t * x)) + (s * z));
-  m[1][1] = (c + (t * ySq));
-  m[1][2] = ((z * (t * y)) - (s * x));
-  m[1][3] = 0;
-  m[2][0] = ((z * (t * x)) - (s * y));
-  m[2][1] = ((z * (t * y)) + (s * x));
-  m[2][2] = (c + (t * zSq));
-  m[2][3] = 0;
+  /* The console's PSMTXRotAxisRad: sinf and cosf as sin and cos in double, PSVECNormalize,
+     then every product rounded and each element one sum, except the two elements that fuse
+     z*s into x*t*y. */
+  s = (f32)sin((double)rad);
+  c = (f32)cos((double)rad);
+  t = 1.0f - c;
+  ps_vec_normalize(axis, &vN);
+  tx = vN.x * t;
+  ty = vN.y * t;
+  tz = vN.z * t;
+  txy = tx * vN.y;
+  m[0][0] = tx * vN.x + c;
+  m[0][1] = PS_NMSUB(vN.z, s, txy);
+  m[0][2] = tx * vN.z + vN.y * s;
+  m[0][3] = 0.0f;
+  m[1][0] = PS_MADD(vN.z, s, txy);
+  m[1][1] = c + ty * vN.y;
+  m[1][2] = -(vN.x * s) + ty * vN.z;
+  m[1][3] = 0.0f;
+  m[2][0] = tx * vN.z + -(vN.y * s);
+  m[2][1] = vN.x * s + ty * vN.z;
+  m[2][2] = tz * vN.z + c;
+  m[2][3] = 0.0f;
 }
 
 void C_MTXReorder(const Mtx src, ROMtx dst)
@@ -527,38 +514,7 @@ void C_MTXReorder(const Mtx src, ROMtx dst)
 }
 
 /* The console's C_MTXLookAt calls PSVECNormalize and PSVECCrossProduct
-   (paired-single) and adds its dot products unfused. The normalize follows the recompiled
-   build's model of frsqrte (an exact double 1/sqrt, not the hardware estimate). */
-/* Gekko rounds the frC operand of a double multiply to 25 significant bits. */
-static double ps_round_frc(double d) {
-  uint64_t u;
-  memcpy(&u, &d, 8);
-  u = (u & 0xFFFFFFFFF8000000ull) + (u & 0x8000000ull);
-  memcpy(&d, &u, 8);
-  return d;
-}
-static void ps_vec_normalize(const Vec* src, Vec* unit) {
-#pragma clang fp contract(off)
-  /* x*x + z*z is one fused step and y*y is rounded on its own before the sum (ps_sum0). */
-  float sq = (float)fma((double)src->z, (double)src->z, (double)(src->x * src->x));
-  float sum = sq + src->y * src->y;
-  double e = 1.0 / sqrt((double)sum);
-  float e2 = (float)(e * ps_round_frc(e));
-  float h = (float)(e * 0.5);
-  float t = (float)-fma((double)e2, (double)sum, -3.0);
-  float mag = t * h;
-  unit->x = src->x * mag;
-  unit->y = src->y * mag;
-  unit->z = src->z * mag;
-}
-static void ps_vec_cross(const Vec* a, const Vec* b, Vec* out) {
-  float x = (float)fma((double)a->y, (double)b->z, -(double)(b->y * a->z));
-  float y = (float)fma((double)a->x, (double)b->z, -(double)(b->x * a->z));
-  float z = (float)fma((double)a->y, (double)b->x, -(double)(b->y * a->x));
-  out->x = x;
-  out->y = -y;
-  out->z = -z;
-}
+   (paired-single) and adds its dot products unfused. */
 void C_MTXLookAt(Mtx m, const Point3d* camPos, const Vec* camUp, const Point3d* target) {
 #pragma clang fp contract(off)
   Vec vLook;
@@ -592,6 +548,7 @@ void C_MTXLookAt(Mtx m, const Point3d* camPos, const Vec* camUp, const Point3d* 
 }
 
 void C_MTXLightFrustum(Mtx m, f32 t, f32 b, f32 l, f32 r, f32 n, f32 scaleS, f32 scaleT, f32 transS, f32 transT) {
+#pragma clang fp contract(off)
   f32 tmp;
 
   assert(m && "MTXLightFrustum():  NULL MtxPtr 'm' ");
@@ -615,6 +572,7 @@ void C_MTXLightFrustum(Mtx m, f32 t, f32 b, f32 l, f32 r, f32 n, f32 scaleS, f32
 }
 
 void C_MTXLightPerspective(Mtx m, f32 fovY, f32 aspect, f32 scaleS, f32 scaleT, f32 transS, f32 transT) {
+#pragma clang fp contract(off)
   f32 angle;
   f32 cot;
 
@@ -624,7 +582,8 @@ void C_MTXLightPerspective(Mtx m, f32 fovY, f32 aspect, f32 scaleS, f32 scaleT, 
 
   angle = (0.5f * fovY);
   angle = MTXDegToRad(angle);
-  cot = 1 / tanf(angle);
+  /* The console's tanf (MSL) is tan in double precision, rounded. */
+  cot = 1 / (f32)tan((double)angle);
   m[0][0] = (scaleS * (cot / aspect));
   m[0][1] = 0;
   m[0][2] = -transS;

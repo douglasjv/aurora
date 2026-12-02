@@ -2,6 +2,7 @@
 #include <math.h>
 #include <dolphin/mtx.h>
 #include <dolphin/ppc_math.h>
+#include "mtx_ps.h"
 
 void C_VECAdd(const Vec* a, const Vec* b, Vec* ab) {
   assert(a && "VECAdd():  NULL VecPtr 'a' ");
@@ -30,34 +31,16 @@ void C_VECScale(const Vec* src, Vec* dst, f32 scale) {
 }
 
 void C_VECNormalize(const Vec* src, Vec* unit) {
-  f32 mag;
-
   assert(src && "VECNormalize():  NULL VecPtr 'src' ");
   assert(unit && "VECNormalize():  NULL VecPtr 'unit' ");
-
-  mag = (src->z * src->z) + ((src->x * src->x) + (src->y * src->y));
-  assert(0.0f != mag && "VECNormalize():  zero magnitude vector ");
-
-  mag = 1.0f/ sqrtf(mag);
-  unit->x = src->x * mag;
-  unit->y = src->y * mag;
-  unit->z = src->z * mag;
+  /* As the console's PSVECNormalize. */
+  ps_vec_normalize(src, unit);
 }
 
 void PSVECNormalize(const Vec* src, Vec* unit) {
-  f32 sqsum;
-  f32 rsqrt;
-
   assert(src && "VECNormalize():  NULL VecPtr 'src' ");
   assert(unit && "VECNormalize():  NULL VecPtr 'unit' ");
-
-  sqsum = (src->z * src->z + src->x * src->x) + src->y * src->y;
-  assert(0.0f != sqsum && "VECNormalize():  zero magnitude vector ");
-
-  rsqrt = ppc_rsqrte(sqsum);
-  unit->x = src->x * rsqrt;
-  unit->y = src->y * rsqrt;
-  unit->z = src->z * rsqrt;
+  ps_vec_normalize(src, unit);
 }
 
 f32 C_VECSquareMag(const Vec* v) {
@@ -105,18 +88,11 @@ f32 C_VECDotProduct(const Vec* a, const Vec* b) {
 }
 
 void C_VECCrossProduct(const Vec* a, const Vec* b, Vec* axb) {
-  Vec vTmp;
-
   assert(a && "VECCrossProduct():  NULL VecPtr 'a' ");
   assert(b && "VECCrossProduct():  NULL VecPtr 'b' ");
   assert(axb && "VECCrossProduct():  NULL VecPtr 'axb' ");
-
-  vTmp.x = (a->y * b->z) - (a->z * b->y);
-  vTmp.y = (a->z * b->x) - (a->x * b->z);
-  vTmp.z = (a->x * b->y) - (a->y * b->x);
-  axb->x = vTmp.x;
-  axb->y = vTmp.y;
-  axb->z = vTmp.z;
+  /* As the console's PSVECCrossProduct. */
+  ps_vec_cross(a, b, axb);
 }
 
 void C_VECHalfAngle(const Vec* a, const Vec* b, Vec* half) {
@@ -190,10 +166,17 @@ f32 C_VECDistance(const Vec* a, const Vec* b) {
 }
 
 f32 PSVECDistance(const Vec* a, const Vec* b) {
-  f32 sqdist;
-  sqdist = PSVECSquareDistance(a, b);
-  if (sqdist == 0.0f) {
-    return 0.0f;
+#pragma clang fp contract(off)
+  /* The console's PSVECDistance: dx*dx fused into dy*dy, dz*dz added, then the square root
+     as sq * (frsqrte and one Newton step). Where the step gives NaN (sq zero or infinite) its
+     fsel takes sq instead, so the result is sq * sq. */
+  const f32 dx = a->x - b->x;
+  const f32 dy = a->y - b->y;
+  const f32 dz = a->z - b->z;
+  const f32 sq = PS_MADD(dx, dx, dy * dy) + dz * dz;
+  f32 r = ps_rsqrt(sq);
+  if (!(r >= 0.0f)) {
+    r = sq;
   }
-  return sqdist * ppc_rsqrte(sqdist);
+  return sq * r;
 }

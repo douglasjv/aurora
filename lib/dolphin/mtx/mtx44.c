@@ -3,6 +3,7 @@
 #include <dolphin/mtx/mtx44ext.h>
 
 void C_MTXPerspective(Mtx44 m, f32 fovY, f32 aspect, f32 n, f32 f) {
+#pragma clang fp contract(off)
   f32 angle;
   f32 cot;
   f32 tmp;
@@ -13,7 +14,8 @@ void C_MTXPerspective(Mtx44 m, f32 fovY, f32 aspect, f32 n, f32 f) {
 
   angle = (0.5f * fovY);
   angle = MTXDegToRad(angle);
-  cot = 1 / tanf(angle);
+  /* The console's tanf (MSL) is tan in double precision, rounded. */
+  cot = 1 / (f32)tan((double)angle);
   m[0][0] = (cot / aspect);
   m[0][1] = 0;
   m[0][2] = 0;

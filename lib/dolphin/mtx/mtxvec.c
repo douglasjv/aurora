@@ -1,8 +1,9 @@
-#include <math.h>
 #include <assert.h>
 #include <dolphin/mtx.h>
+#include "mtx_ps.h"
 
 void C_MTXMultVec(const Mtx m, const Vec* src, Vec* dst) {
+#pragma clang fp contract(off)
   Vec vTmp;
 
   assert(m && "MTXMultVec():  NULL MtxPtr 'm' ");
@@ -14,8 +15,8 @@ void C_MTXMultVec(const Mtx m, const Vec* src, Vec* dst) {
   {
     float r[3];
     for (int i = 0; i < 3; i++) {
-      float e = (float)fma((double)m[i][2], (double)src->z, (double)(m[i][0] * src->x));
-      float o = (float)fma((double)m[i][3], 1.0, (double)(m[i][1] * src->y));
+      float e = PS_MADD(m[i][2], src->z, m[i][0] * src->x);
+      float o = PS_MADD(m[i][3], 1.0f, m[i][1] * src->y);
       r[i] = e + o;
     }
     vTmp.x = r[0];
@@ -28,6 +29,7 @@ void C_MTXMultVec(const Mtx m, const Vec* src, Vec* dst) {
 }
 
 void C_MTXMultVecArray(const Mtx m, const Vec* srcBase, Vec* dstBase, u32 count) {
+#pragma clang fp contract(off)
   u32 i;
   Vec vTmp;
 
@@ -36,10 +38,12 @@ void C_MTXMultVecArray(const Mtx m, const Vec* srcBase, Vec* dstBase, u32 count)
   assert(dstBase && "MTXMultVecArray():  NULL VecPtr 'dstBase' ");
   assert(count > 1 && "MTXMultVecArray():  count must be greater than 1.");
 
-  for(i = 0; i < count; i++) {
-    vTmp.x = m[0][3] + ((m[0][2] * srcBase->z) + ((m[0][0] * srcBase->x) + (m[0][1] * srcBase->y)));
-    vTmp.y = m[1][3] + ((m[1][2] * srcBase->z) + ((m[1][0] * srcBase->x) + (m[1][1] * srcBase->y)));
-    vTmp.z = m[2][3] + ((m[2][2] * srcBase->z) + ((m[2][0] * srcBase->x) + (m[2][1] * srcBase->y)));
+  /* The console's PSMTXMultVecArray: rows 0 and 1 fuse x, y and z in turn into m[i][3]; row 2
+     as PSMTXMultVec, (m20*x rounded, z fused in) plus (m21*y rounded, m23 added). */
+  for (i = 0; i < count; i++) {
+    vTmp.x = PS_MADD(m[0][2], srcBase->z, PS_MADD(m[0][1], srcBase->y, PS_MADD(m[0][0], srcBase->x, m[0][3])));
+    vTmp.y = PS_MADD(m[1][2], srcBase->z, PS_MADD(m[1][1], srcBase->y, PS_MADD(m[1][0], srcBase->x, m[1][3])));
+    vTmp.z = PS_MADD(m[2][2], srcBase->z, m[2][0] * srcBase->x) + PS_MADD(m[2][3], 1.0f, m[2][1] * srcBase->y);
     dstBase->x = vTmp.x;
     dstBase->y = vTmp.y;
     dstBase->z = vTmp.z;
@@ -49,21 +53,24 @@ void C_MTXMultVecArray(const Mtx m, const Vec* srcBase, Vec* dstBase, u32 count)
 }
 
 void C_MTXMultVecSR(const Mtx m, const Vec* src, Vec* dst) {
+#pragma clang fp contract(off)
   Vec vTmp;
 
   assert(m && "MTXMultVecSR():  NULL MtxPtr 'm' ");
   assert(src && "MTXMultVecSR():  NULL VecPtr 'src' ");
   assert(dst && "MTXMultVecSR():  NULL VecPtr 'dst' ");
 
-  vTmp.x = (m[0][2] * src->z) + ((m[0][0] * src->x) + (m[0][1] * src->y));
-  vTmp.y = (m[1][2] * src->z) + ((m[1][0] * src->x) + (m[1][1] * src->y));
-  vTmp.z = (m[2][2] * src->z) + ((m[2][0] * src->x) + (m[2][1] * src->y));
+  /* The console's PSMTXMultVecSR: (m0*x + m1*y), each product rounded, then m2*z fused in. */
+  vTmp.x = PS_MADD(m[0][2], src->z, m[0][0] * src->x + m[0][1] * src->y);
+  vTmp.y = PS_MADD(m[1][2], src->z, m[1][0] * src->x + m[1][1] * src->y);
+  vTmp.z = PS_MADD(m[2][2], src->z, m[2][0] * src->x + m[2][1] * src->y);
   dst->x = vTmp.x;
   dst->y = vTmp.y;
   dst->z = vTmp.z;
 }
 
 void C_MTXMultVecArraySR(const Mtx m, const Vec* srcBase, Vec* dstBase, u32 count) {
+#pragma clang fp contract(off)
   u32 i;
   Vec vTmp;
 
@@ -72,10 +79,12 @@ void C_MTXMultVecArraySR(const Mtx m, const Vec* srcBase, Vec* dstBase, u32 coun
   assert(dstBase && "MTXMultVecArraySR():  NULL VecPtr 'dstBase' ");
   assert(count > 1 && "MTXMultVecArraySR():  count must be greater than 1.");
 
-  for(i = 0; i < count; i++) {
-    vTmp.x = (m[0][2] * srcBase->z) + ((m[0][0] * srcBase->x) + (m[0][1] * srcBase->y));
-    vTmp.y = (m[1][2] * srcBase->z) + ((m[1][0] * srcBase->x) + (m[1][1] * srcBase->y));
-    vTmp.z = (m[2][2] * srcBase->z) + ((m[2][0] * srcBase->x) + (m[2][1] * srcBase->y));
+  /* The console's PSMTXMultVecArraySR: rows 0 and 1 are m0*x rounded, then y and z fused in;
+     row 2 is (m20*x rounded, z fused in) plus m21*y rounded. */
+  for (i = 0; i < count; i++) {
+    vTmp.x = PS_MADD(m[0][2], srcBase->z, PS_MADD(m[0][1], srcBase->y, m[0][0] * srcBase->x));
+    vTmp.y = PS_MADD(m[1][2], srcBase->z, PS_MADD(m[1][1], srcBase->y, m[1][0] * srcBase->x));
+    vTmp.z = PS_MADD(m[2][2], srcBase->z, m[2][0] * srcBase->x) + m[2][1] * srcBase->y;
     dstBase->x = vTmp.x;
     dstBase->y = vTmp.y;
     dstBase->z = vTmp.z;
