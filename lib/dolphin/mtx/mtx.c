@@ -1,3 +1,5 @@
+#include <stdint.h>
+#include <string.h>
 #include <dolphin/mtx.h>
 
 #include <assert.h>
@@ -52,20 +54,18 @@ void C_MTXConcat(const Mtx a, const Mtx b, Mtx ab) {
     m = ab;
   }
 
-  m[0][0] =       0 +  a[0][2] * b[2][0] + ((a[0][0] * b[0][0]) + (a[0][1] * b[1][0]));
-  m[0][1] =       0 +  a[0][2] * b[2][1] + ((a[0][0] * b[0][1]) + (a[0][1] * b[1][1]));
-  m[0][2] =       0 +  a[0][2] * b[2][2] + ((a[0][0] * b[0][2]) + (a[0][1] * b[1][2]));
-  m[0][3] = a[0][3] + (a[0][2] * b[2][3] +  (a[0][0] * b[0][3]  + (a[0][1] * b[1][3])));
-
-  m[1][0] =       0 +  a[1][2] * b[2][0] + ((a[1][0] * b[0][0]) + (a[1][1] * b[1][0]));
-  m[1][1] =       0 +  a[1][2] * b[2][1] + ((a[1][0] * b[0][1]) + (a[1][1] * b[1][1]));
-  m[1][2] =       0 +  a[1][2] * b[2][2] + ((a[1][0] * b[0][2]) + (a[1][1] * b[1][2]));
-  m[1][3] = a[1][3] + (a[1][2] * b[2][3] +  (a[1][0] * b[0][3]  + (a[1][1] * b[1][3])));
-
-  m[2][0] =       0 +  a[2][2] * b[2][0] + ((a[2][0] * b[0][0]) + (a[2][1] * b[1][0]));
-  m[2][1] =       0 +  a[2][2] * b[2][1] + ((a[2][0] * b[0][1]) + (a[2][1] * b[1][1]));
-  m[2][2] =       0 +  a[2][2] * b[2][2] + ((a[2][0] * b[0][2]) + (a[2][1] * b[1][2]));
-  m[2][3] = a[2][3] + (a[2][2] * b[2][3] +  (a[2][0] * b[0][3]  + (a[2][1] * b[1][3])));
+  /* The console's PSMTXConcat shape. Per element: a[i][0]*b[0][j]
+     rounded, then b[1][j]*a[i][1] and b[2][j]*a[i][2] fused in, then a[i][3]*1 (column 3)
+     or a[i][3]*0 (column 2) fused in; each fused step rounded to double, then to single. */
+  for (int i = 0; i < 3; i++) {
+    for (int j = 0; j < 4; j++) {
+      float t = a[i][0] * b[0][j];
+      t = (float)fma((double)b[1][j], (double)a[i][1], (double)t);
+      t = (float)fma((double)b[2][j], (double)a[i][2], (double)t);
+      if (j >= 2) t = (float)fma(j == 3 ? 1.0 : 0.0, (double)a[i][3], (double)t);
+      m[i][j] = t;
+    }
+  }
 
   if (m == mTmp) {
     C_MTXCopy(mTmp, ab);
@@ -130,31 +130,41 @@ u32 C_MTXInverse(const Mtx src, Mtx inv) {
   } else {
     m = inv;
   }
-  det = ((((src[2][1] * (src[0][2] * src[1][0]))
-        + ((src[2][2] * (src[0][0] * src[1][1]))
-         + (src[2][0] * (src[0][1] * src[1][2]))))
-         - (src[0][2] * (src[2][0] * src[1][1])))
-         - (src[2][2] * (src[1][0] * src[0][1])))
-         - (src[1][2] * (src[0][0] * src[2][1]));
-  if (0 == det) {
-    return 0;
+  /* The console's PSMTXInverse shape (cofactors as one rounded product and
+     one fused multiply-subtract, the determinant fused along the first column, then the
+     reciprocal estimate and one Newton step: the recompiled build takes the estimate as the
+     exact single reciprocal). */
+#define PS_MSUB(a, b, c) ((float)fma((double)(a), (double)(b), -(double)(c)))
+#define PS_MADD(a, b, c) ((float)fma((double)(a), (double)(b), (double)(c)))
+  {
+    float c00 = PS_MSUB(src[1][1], src[2][2], src[2][1] * src[1][2]);
+    float c01 = PS_MSUB(src[2][1], src[0][2], src[0][1] * src[2][2]);
+    float c02 = PS_MSUB(src[0][1], src[1][2], src[1][1] * src[0][2]);
+    float c10 = PS_MSUB(src[1][2], src[2][0], src[2][2] * src[1][0]);
+    float c11 = PS_MSUB(src[2][2], src[0][0], src[0][2] * src[2][0]);
+    float c12 = PS_MSUB(src[0][2], src[1][0], src[1][2] * src[0][0]);
+    float c20 = PS_MSUB(src[1][0], src[2][1], src[1][1] * src[2][0]);
+    float c21 = PS_MSUB(src[0][1], src[2][0], src[0][0] * src[2][1]);
+    float c22 = PS_MSUB(src[0][0], src[1][1], src[0][1] * src[1][0]);
+    float d = PS_MADD(src[2][0], c02, PS_MADD(src[1][0], c01, src[0][0] * c00));
+    float r, inv2;
+    if (d == 0.0f) {
+      return 0;
+    }
+    r = (float)(1.0 / (double)d);
+    inv2 = (float)-fma((double)d, (double)(r * r), -(double)(r + r));
+    c00 *= inv2; c01 *= inv2; c02 *= inv2;
+    c10 *= inv2; c11 *= inv2; c12 *= inv2;
+    c20 *= inv2; c21 *= inv2; c22 *= inv2;
+    m[0][0] = c00; m[0][1] = c01; m[0][2] = c02;
+    m[1][0] = c10; m[1][1] = c11; m[1][2] = c12;
+    m[2][0] = c20; m[2][1] = c21; m[2][2] = c22;
+    m[0][3] = -PS_MADD(c02, src[2][3], PS_MADD(c01, src[1][3], c00 * src[0][3]));
+    m[1][3] = -PS_MADD(c12, src[2][3], PS_MADD(c11, src[1][3], c10 * src[0][3]));
+    m[2][3] = -PS_MADD(c22, src[2][3], PS_MADD(c21, src[1][3], c20 * src[0][3]));
   }
-  det = 1 / det;
-  m[0][0] = (det * +((src[1][1] * src[2][2]) - (src[2][1] * src[1][2])));
-  m[0][1] = (det * -((src[0][1] * src[2][2]) - (src[2][1] * src[0][2])));
-  m[0][2] = (det * +((src[0][1] * src[1][2]) - (src[1][1] * src[0][2])));
-
-  m[1][0] = (det * -((src[1][0] * src[2][2]) - (src[2][0] * src[1][2])));
-  m[1][1] = (det * +((src[0][0] * src[2][2]) - (src[2][0] * src[0][2])));
-  m[1][2] = (det * -((src[0][0] * src[1][2]) - (src[1][0] * src[0][2])));
-
-  m[2][0] = (det * +((src[1][0] * src[2][1]) - (src[2][0] * src[1][1])));
-  m[2][1] = (det * -((src[0][0] * src[2][1]) - (src[2][0] * src[0][1])));
-  m[2][2] = (det * +((src[0][0] * src[1][1]) - (src[1][0] * src[0][1])));
-
-  m[0][3] = ((-m[0][0] * src[0][3]) - (m[0][1] * src[1][3])) - (m[0][2] * src[2][3]);
-  m[1][3] = ((-m[1][0] * src[0][3]) - (m[1][1] * src[1][3])) - (m[1][2] * src[2][3]);
-  m[2][3] = ((-m[2][0] * src[0][3]) - (m[2][1] * src[1][3])) - (m[2][2] * src[2][3]);
+#undef PS_MSUB
+#undef PS_MADD
 
   if (m == mTmp) {
     C_MTXCopy(mTmp, inv);
@@ -516,7 +526,41 @@ void C_MTXReorder(const Mtx src, ROMtx dst)
   }
 }
 
+/* The console's C_MTXLookAt calls PSVECNormalize and PSVECCrossProduct
+   (paired-single) and adds its dot products unfused. The normalize follows the recompiled
+   build's model of frsqrte (an exact double 1/sqrt, not the hardware estimate). */
+/* Gekko rounds the frC operand of a double multiply to 25 significant bits. */
+static double ps_round_frc(double d) {
+  uint64_t u;
+  memcpy(&u, &d, 8);
+  u = (u & 0xFFFFFFFFF8000000ull) + (u & 0x8000000ull);
+  memcpy(&d, &u, 8);
+  return d;
+}
+static void ps_vec_normalize(const Vec* src, Vec* unit) {
+#pragma clang fp contract(off)
+  /* x*x + z*z is one fused step and y*y is rounded on its own before the sum (ps_sum0). */
+  float sq = (float)fma((double)src->z, (double)src->z, (double)(src->x * src->x));
+  float sum = sq + src->y * src->y;
+  double e = 1.0 / sqrt((double)sum);
+  float e2 = (float)(e * ps_round_frc(e));
+  float h = (float)(e * 0.5);
+  float t = (float)-fma((double)e2, (double)sum, -3.0);
+  float mag = t * h;
+  unit->x = src->x * mag;
+  unit->y = src->y * mag;
+  unit->z = src->z * mag;
+}
+static void ps_vec_cross(const Vec* a, const Vec* b, Vec* out) {
+  float x = (float)fma((double)a->y, (double)b->z, -(double)(b->y * a->z));
+  float y = (float)fma((double)a->x, (double)b->z, -(double)(b->x * a->z));
+  float z = (float)fma((double)a->y, (double)b->x, -(double)(b->y * a->x));
+  out->x = x;
+  out->y = -y;
+  out->z = -z;
+}
 void C_MTXLookAt(Mtx m, const Point3d* camPos, const Vec* camUp, const Point3d* target) {
+#pragma clang fp contract(off)
   Vec vLook;
   Vec vRight;
   Vec vUp;
@@ -529,10 +573,10 @@ void C_MTXLookAt(Mtx m, const Point3d* camPos, const Vec* camUp, const Point3d* 
   vLook.x = camPos->x - target->x;
   vLook.y = camPos->y - target->y;
   vLook.z = camPos->z - target->z;
-  VECNormalize(&vLook, &vLook);
-  VECCrossProduct(camUp, &vLook, &vRight);
-  VECNormalize(&vRight, &vRight);
-  VECCrossProduct(&vLook, &vRight, &vUp);
+  ps_vec_normalize(&vLook, &vLook);
+  ps_vec_cross(camUp, &vLook, &vRight);
+  ps_vec_normalize(&vRight, &vRight);
+  ps_vec_cross(&vLook, &vRight, &vUp);
   m[0][0] = vRight.x;
   m[0][1] = vRight.y;
   m[0][2] = vRight.z;

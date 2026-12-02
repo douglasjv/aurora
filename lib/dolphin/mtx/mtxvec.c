@@ -1,3 +1,4 @@
+#include <math.h>
 #include <assert.h>
 #include <dolphin/mtx.h>
 
@@ -8,9 +9,19 @@ void C_MTXMultVec(const Mtx m, const Vec* src, Vec* dst) {
   assert(src && "MTXMultVec():  NULL VecPtr 'src' ");
   assert(dst && "MTXMultVec():  NULL VecPtr 'dst' ");
 
-  vTmp.x = m[0][3] + ((m[0][2] * src->z) + ((m[0][0] * src->x) + (m[0][1] * src->y)));
-  vTmp.y = m[1][3] + ((m[1][2] * src->z) + ((m[1][0] * src->x) + (m[1][1] * src->y)));
-  vTmp.z = m[2][3] + ((m[2][2] * src->z) + ((m[2][0] * src->x) + (m[2][1] * src->y)));
+  /* The console's PSMTXMultVec shape: (m0*x, m1*y) rounded, then
+     (m2*z, m3*1) fused into them, then the two halves added. */
+  {
+    float r[3];
+    for (int i = 0; i < 3; i++) {
+      float e = (float)fma((double)m[i][2], (double)src->z, (double)(m[i][0] * src->x));
+      float o = (float)fma((double)m[i][3], 1.0, (double)(m[i][1] * src->y));
+      r[i] = e + o;
+    }
+    vTmp.x = r[0];
+    vTmp.y = r[1];
+    vTmp.z = r[2];
+  }
   dst->x = vTmp.x;
   dst->y = vTmp.y;
   dst->z = vTmp.z;
